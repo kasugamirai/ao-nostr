@@ -666,16 +666,21 @@ export async function downloadFromArweave(txid: string) {
 // }
 
 export async function getTokenBalance(process: string, address: string) {
-  const result = await dryrun({
-    process: process,
-    tags: [
-      { name: 'Action', value: 'Balance' },
-      { name: 'Target', value: address },
-      { name: 'Recipient', value: address },
-    ],
-  });
+  try {
+    const result = await dryrun({
+      process: process,
+      tags: [
+        { name: 'Action', value: 'Balance' },
+        { name: 'Target', value: address },
+        { name: 'Recipient', value: address },
+      ],
+    });
 
-  return result.Messages[0].Data;
+    return result?.Messages?.[0]?.Data || '0';
+  } catch (error) {
+    console.error('Error getting token balance:', error);
+    return '0';
+  }
 }
 
 export function formatBalance(str: string, len: number) {

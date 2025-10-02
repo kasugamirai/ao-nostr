@@ -109,14 +109,24 @@ class SitePage extends React.Component<{}, SitePageState> {
   }
 
   async getStatus() {
-    let users = await getDataFromAO(AO_TWITTER, 'GetUsersCount');
-    this.setState({ users: users[0].total_count });
+    try {
+      let users = await getDataFromAO(AO_TWITTER, 'GetUsersCount');
+      if (users && users[0] && users[0].total_count !== undefined) {
+        this.setState({ users: users[0].total_count });
+      }
 
-    let posts = await getDataFromAO(AO_TWITTER, 'GetPostsCount');
-    this.setState({ posts: posts[0].total_count });
+      let posts = await getDataFromAO(AO_TWITTER, 'GetPostsCount');
+      if (posts && posts[0] && posts[0].total_count !== undefined) {
+        this.setState({ posts: posts[0].total_count });
+      }
 
-    let replies = await getDataFromAO(AO_TWITTER, 'GetRepliesCount');
-    this.setState({ replies: replies[0].total_count });
+      let replies = await getDataFromAO(AO_TWITTER, 'GetRepliesCount');
+      if (replies && replies[0] && replies[0].total_count !== undefined) {
+        this.setState({ replies: replies[0].total_count });
+      }
+    } catch (error) {
+      console.error('Error getting status:', error);
+    }
   }
 
   async getNotis() {
