@@ -1,72 +1,160 @@
-![Image Description](https://image.nostr.build/4bd8a4f41dc7aace829c15b2a7652118507f3b64a9a93ff8cd226ebcbc87b15d.png)
-For the demo website can check: https://open-nostr.github.io/nostar/#/relayTest
+# 🚀 AO CRDT Collaborative Editor
 
-Nostar, a combination of "Nostr" and "AR(AO)," may not be the best name, but it represents a significant evolution in our protocol.
+A real-time collaborative editing platform powered by **Yjs CRDT** (Conflict-free Replicated Data Type) and **AO** (Arweave's decentralized compute layer).
 
-Our team has been working on the Nostr protocol for about a year. We've discovered that the client-relay model can sometimes be unstable, leading to data synchronization issues. For a long time, we've been contemplating how to integrate a consensus layer into Nostr.
+## ✨ Features
 
-Thanks to AO, we can now spawn processes and load relay logic onto them. The advantages of this approach include:
+- **Real-time Collaboration**: Multiple users can edit documents simultaneously
+- **CRDT Technology**: Conflict-free synchronization using Yjs
+- **Decentralized Storage**: Document state stored on AO processes
+- **Rich Text Editing**: Full-featured editor with formatting options
+- **User Awareness**: See other users' cursors and selections in real-time
+- **Persistent Storage**: Documents are permanently stored on Arweave
 
-Permanent event storage.
-Enhanced relay capabilities. For instance, relays can outsource keyword searches to search engines operating on AO.
-Improved event ordering, as SU can order events instead of relying on sender timestamps.
-These are just a few benefits. We can even develop a client on AO.
+## 🎯 What is CRDT?
 
-Nostr as a data processing protocol combined with AO as infrastructure is a game-changer!
+CRDT (Conflict-free Replicated Data Type) ensures that when multiple users edit a document simultaneously, all changes can be merged automatically without conflicts. This technology powers collaborative tools like Google Docs, Notion, and Figma.
 
-## Deployment
+## 🏗️ Architecture
 
-Direct deployment using `.load src/relay.lua` may cause errors due to the missing dependency `lsqlite3`. It is necessary to introduce the `sqlite3` module from the AO community to utilize this dependency.
+- **Frontend**: React + TypeScript + Yjs + Quill Editor
+- **Backend**: AO Process (Lua) for CRDT synchronization
+- **Storage**: Arweave for permanent document storage
+- **Protocol**: Custom CRDT sync protocol over AO messaging
 
-#### A simpler implementation method:
+## 📦 Installation
+
+### Frontend Setup
 
 ```bash
-aos relay_test --module=GYrbbe0VbHim_7Hi6zrOpHQXrSQz07XNtwCnfbFo2I0
+cd site
+npm install --legacy-peer-deps
+npm start
 ```
-By executing the above command, a process named "relay_test" that supports the sqlite3 module is started, where `GYrbbe0VbHim_7Hi6zrOpHQXrSQz07XNtwCnfbFo2I0` is the ID of the sqlite3 module.
 
-Reference documents:
+The application will start at `http://localhost:3000`
 
-1. [aos-sqlite Github](https://github.com/permaweb/aos-sqlite)
-2. [AOS-Sqlite Workshop](https://hackmd.io/@ao-docs/rkM1C9m40)
+### AO Process Deployment
 
-## Running
-
-After loading `relay.lua` into the process, different Nostr actions can be performed by sending various actions to this process:
+1. Install AOS (AO Scheduler):
 ```bash
-.load .relay.lua
+npm install -g https://get_ao.arweave.dev
 ```
+
+2. Start a new AO process:
 ```bash
-Send({Target = ao.id, Data = "", Action = "EVENT"})
+aos crdt-editor
 ```
+
+3. Load the CRDT sync handler:
 ```bash
-Send({Target = ao.id, Data = "", Action = "REQ"})
-```
-In the above commands, `Target` represents the address of the deployed process, `Data` currently contains the base64 encoded content of the corresponding event or filters.
-
-## Querying with Base64 Encoding Example
-
-To send queries or commands, the `Data` field needs to contain the base64 encoded content of the corresponding event or filters. Below is a specific example of how to format the data:
-
-**Original JSON for Filter**:
-```json
-[{
-  "authors": [
-    "a8171781fd9e90ede3ea44ddca5d3abf828fe8eedeb0f3abb0dd3e563562e1fc"
-  ],
-  "kinds": [1]
-}]
+.load ../lua/crdt-sync.lua
 ```
 
-**Base64 Encoded Version**:
-```
-W3sKICAiYXV0aG9ycyI6IFsKICAgICJhODE3MTc4MWZkOWU5MGVkZTNlYTQ0ZGRjYTVkM2FiZjgyOGZlOGVlZGViMGYzYWJiMGRkM2U1NjM1NjJlMWZjIgogIF0sCiAia2luZHMiOiBbMV0KfV0=
+4. Copy your process ID and update it in the frontend:
+   - Open the app and go to Settings
+   - Paste your AO Process ID
+   - Or set it in localStorage: `ao-crdt-process`
+
+## 🎮 Usage
+
+### Creating a Document
+
+1. Open the application
+2. Click "New Document"
+3. Enter a document name
+4. Start editing!
+
+### Collaborative Editing
+
+1. Share the document URL with collaborators
+2. Multiple users can edit simultaneously
+3. Changes sync in real-time through AO
+4. See other users' cursors and selections
+
+### AO Actions
+
+The AO process supports the following actions:
+
+#### CRDT-Update
+Store a CRDT update for a document
+```lua
+Send({
+  Target = PROCESS_ID,
+  Action = "CRDT-Update",
+  ["Document-Id"] = "doc-123",
+  Data = BASE64_ENCODED_YIDS_UPDATE
+})
 ```
 
-**Command to Send**:
-```bash
-Send({Target = ao.id, Data = "W3sKICAiYXV0aG9ycyI6IFsKICAgICJhODE3MTc4MWZkOWU5MGVkZTNlYTQ0ZGRjYTVkM2FiZjgyOGZlOGVlZGViMGYzYWJiMGRkM2U1NjM1NjJlMWZjIgogIF0sCiAia2luZHMiOiBbMV0KfV0=", Action = "EVENT"})
+#### CRDT-Fetch
+Fetch all updates for a document since a timestamp
+```lua
+Send({
+  Target = PROCESS_ID,
+  Action = "CRDT-Fetch",
+  ["Document-Id"] = "doc-123",
+  Since = "1234567890"
+})
 ```
 
-This command sends a request to the process using the base64 encoded data. The `Target` specifies the address of the deployed process, and the `Action` sets the type of Nostr action to perform.
+#### CRDT-Awareness
+Update user awareness (cursor position, selection)
+```lua
+Send({
+  Target = PROCESS_ID,
+  Action = "CRDT-Awareness",
+  ["Document-Id"] = "doc-123",
+  Data = BASE64_ENCODED_AWARENESS_UPDATE
+})
+```
+
+#### CRDT-Get-Info
+Get information about stored documents
+```lua
+Send({
+  Target = PROCESS_ID,
+  Action = "CRDT-Get-Info",
+  ["Document-Id"] = "doc-123"  -- optional
+})
+```
+
+## 🛠️ Technology Stack
+
+- **Frontend**: React, TypeScript, Yjs, Quill
+- **Backend**: AO (Lua), Arweave
+- **CRDT**: Yjs (Y.Doc, Y.Text)
+- **Communication**: AO messaging protocol
+- **Storage**: Arweave permanent storage
+
+## 🔗 Resources
+
+- [Quick Start Guide](QUICKSTART.md) - 5分钟快速开始
+- [Troubleshooting Guide](TROUBLESHOOTING.md) - 故障排查指南
+- [Yjs Documentation](https://docs.yjs.dev/)
+- [AO Documentation](https://ao.arweave.dev/)
+- [Arweave](https://www.arweave.org/)
+- [ArConnect Wallet](https://www.arconnect.io/)
+
+## ⚠️ 常见问题
+
+### 钱包问题
+如果看到"No wallet connected"错误:
+1. 安装 [ArConnect](https://www.arconnect.io/) 扩展
+2. 刷新页面
+3. 点击"Connect ArConnect Wallet"
+4. 授予权限
+
+### 同步问题
+如果文档无法同步:
+1. 确认钱包已连接 (顶部显示 🔑 地址)
+2. 确认 AO Process ID 已配置 (Settings 页面)
+3. 确认 AO 进程正在运行
+4. 查看浏览器控制台日志
+
+详细故障排查请查看 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+
+## 📝 License
+
+See LICENSE file for details.
 

@@ -1,21 +1,10 @@
 import React from 'react';
-import {HashRouter, Route, Routes} from 'react-router-dom';
-import SitePage from './pages/SitePage';
-import NotFoundPage from './pages/NotFoundPage';
+import { HashRouter, Route, Routes } from 'react-router-dom';
 import './App.css';
-import HomePage from './pages/HomePage';
-import ActivityPostPage from './pages/ActivityPostPage';
-import GamesPage from './pages/GamesPage';
-import ChatPage from './pages/ChatPage';
-import TokenPage from './pages/TokenPage';
-import StoryPage from './pages/StoryPage';
-import BookmarksPage from './pages/BookmarksPage';
-import ProfilePage from './pages/ProfilePage';
-import FollowPage from './pages/FollowPage';
-import NotiPage from './pages/NotiPage';
-import RelayTestPage from './pages/RelayTestPage';
-import QueryPage from './pages/QueryPage';
-import RelayManagementPage from './pages/RelayManagementPage';
+import DocumentsPage from './pages/DocumentsPage';
+import EditorPage from './pages/EditorPage';
+import SettingsPage from './pages/SettingsPage';
+import NotFoundPage from './pages/NotFoundPage';
 
 class App extends React.Component<{}, {}> {
   constructor(props = {}) {
@@ -23,35 +12,29 @@ class App extends React.Component<{}, {}> {
   }
 
   componentDidMount() {
+    console.log('CRDT Collaborative Editor initialized');
   }
 
   render() {
     return (
       <HashRouter>
         <Routes>
-          <Route path='/' element={<SitePage />}>
-            <Route index element={<HomePage />} />
-            <Route path='/query' element={<QueryPage />} />
-            <Route path='/post/:id' element={<ActivityPostPage type='post' />} />
-            <Route path='/story/:id' element={<ActivityPostPage type='story' />} />
-            <Route path="/story" element={<StoryPage />} />
-            <Route path="/relay" element={<RelayManagementPage />} />
-            <Route path="/relayTest" element={<RelayTestPage />} />
-            <Route path="/token" element={<TokenPage />} />
-            <Route path="/games" element={<GamesPage />} />
-            <Route path="/chat" element={<ChatPage />} />
-            <Route path="/chat/:id" element={<ChatPage />} />
-            <Route path="/bookmarks" element={<BookmarksPage />} />
-            <Route path="/profile" element={<ProfilePage />} />
-            <Route path="/user/:id" element={<ProfilePage />} />
-            <Route path="/follow/:id" element={<FollowPage />} />
-            <Route path="/notifications" element={<NotiPage />} />
-            <Route path="*" element={<NotFoundPage />} />
-          </Route>
+          <Route index element={<DocumentsPage />} />
+          <Route path='/editor/:documentId' element={<EditorPageWrapper />} />
+          <Route path='/settings' element={<SettingsPage />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </HashRouter>
     );
   }
 }
+
+// Wrapper component to handle route params
+const EditorPageWrapper: React.FC = () => {
+  const pathMatch = window.location.hash.match(/\/editor\/([^/?]+)/);
+  const documentId = pathMatch ? pathMatch[1] : 'default-doc';
+  
+  return <EditorPage documentId={documentId} />;
+};
 
 export default App;

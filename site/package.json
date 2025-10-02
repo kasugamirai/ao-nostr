@@ -1,6 +1,7 @@
 {
-  "name": "nostar",
-  "version": "0.1.0",
+  "name": "ao-crdt-editor",
+  "version": "1.0.0",
+  "description": "Collaborative CRDT editor powered by Yjs and AO",
   "private": true,
   "homepage": ".",
   "dependencies": {
@@ -15,6 +16,7 @@
     "compressorjs": "^1.2.1",
     "html-react-parser": "^3.0.4",
     "js-base64": "^3.7.7",
+    "lib0": "^0.2.114",
     "nostr-tools": "^2.7.0",
     "react": "^18.1.0",
     "react-dom": "^18.1.0",
@@ -23,7 +25,11 @@
     "react-router-dom": "^6.3.0",
     "react-scripts": "^5.0.1",
     "react-tooltip": "^5.26.3",
-    "typescript": "^5.4.5"
+    "typescript": "^5.4.5",
+    "y-protocols": "^1.0.6",
+    "y-quill": "^1.0.0",
+    "y-websocket": "^3.0.0",
+    "yjs": "^13.6.27"
   },
   "scripts": {
     "start": "react-scripts start",
