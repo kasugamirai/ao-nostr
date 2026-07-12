@@ -1,0 +1,541 @@
+\documentclass{ieeeaccess}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+
+% The class defines accessblue as a PANTONE spot color, which many PDF
+% rasterizers (poppler, some viewers) fail to paint, making headings and
+% caption labels invisible. Override with the RGB equivalent of PANTONE 3015C.
+\definecolor{accessblue}{RGB}{0,98,155}
+
+\definecolor{aoblue}{RGB}{41,98,155}
+\definecolor{nostrpurple}{RGB}{128,60,170}
+\definecolor{arorange}{RGB}{205,110,30}
+\definecolor{stgreen}{RGB}{60,130,75}
+\definecolor{ltgray}{RGB}{245,245,245}
+\definecolor{codegray}{RGB}{100,100,100}
+\definecolor{codegreen}{RGB}{40,120,60}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{aoblue}\bfseries,
+  commentstyle=\color{codegreen}\itshape,
+  stringstyle=\color{arorange},
+  numbers=left,
+  numberstyle=\tiny\color{codegray},
+  numbersep=5pt,
+  breaklines=true,
+  frame=single,
+  framerule=0.3pt,
+  captionpos=b,
+  showstringspaces=false,
+  tabsize=2
+}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, minimum height=0.72cm, minimum width=1.9cm, align=center, font=\scriptsize, fill=white},
+  wbox/.style={box, minimum width=2.6cm},
+  actor/.style={draw, rounded corners=2pt, minimum height=0.8cm, minimum width=1.7cm, align=center, font=\scriptsize\bfseries, fill=ltgray},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  darr/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\tiny, align=center},
+  grp/.style={draw, dashed, rounded corners=4pt, inner sep=6pt}
+}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+% ieeeaccess.cls measures figure width via \xfigwd, normally set by its
+% \includegraphics wrapper. TikZ figures bypass that, so ensure it exists
+% and reset it inside every figure.
+\makeatletter
+\@ifundefined{xfigwd}{\newdimen\xfigwd}{}
+\xfigwd=0pt
+\makeatother
+
+\begin{document}
+\history{Date of publication xxxx 00, 0000, date of current version xxxx 00, 0000.}
+\doi{10.1109/ACCESS.2026.DOI}
+
+\title{Nostar: Implementing the Nostr Protocol on the AO Decentralized Computer}
+\author{\uppercase{Xiao Yu}\authorrefmark{1}}
+\address[1]{Open-Nostr Project (e-mail: xyzmhx@gmail.com)}
+
+\markboth
+{Yu \headeretal: Nostar: Implementing the Nostr Protocol on the AO Decentralized Computer}
+{Yu \headeretal: Nostar: Implementing the Nostr Protocol on the AO Decentralized Computer}
+
+\corresp{Corresponding author: Xiao Yu (e-mail: xyzmhx@gmail.com).}
+
+\begin{abstract}
+Nostr is a minimalist protocol for censorship-resistant social networking in which clients publish cryptographically signed events to a set of independent relays. While the protocol itself is simple and robust, its relay layer remains a weak point in practice: relays are ephemeral, mutually unsynchronized, free to discard or reorder data, and offer no verifiable guarantees about the completeness or ordering of the event sets they return. This paper presents Nostar, a system that implements the Nostr relay function as a process on AO, a decentralized hyper-parallel computer built on the Arweave permanent storage network. In Nostar, a relay is no longer an opaque server but a deterministic actor whose full message history is persisted on Arweave, whose event ordering is assigned by AO scheduler units rather than by self-reported client timestamps, and whose state can be independently recomputed and verified by any party. We describe the mapping of the Nostr wire protocol onto AO's asynchronous message-passing model, the design and implementation of a relay process in Lua backed by an in-process SQLite database, and an extension for the HyperBEAM mainnet runtime that exposes relay state through cacheable HTTP reads using the patch device. We further present a hybrid client architecture that bridges Nostar with the existing WebSocket relay ecosystem. A qualitative analysis shows that the design provides permanent event storage, verifiable ordering, and recoverable relay state, at the cost of higher publication latency and base-layer storage fees, and we discuss the resulting trade-offs and open problems such as in-process signature verification and economic sustainability.
+\end{abstract}
+
+\begin{keywords}
+Arweave, blockchain, censorship resistance, decentralized applications, decentralized social networks, distributed computing, Nostr, permanent storage, Web3
+\end{keywords}
+
+\titlepgskip=-15pt
+
+\maketitle
+
+\section{Introduction}
+\label{sec:introduction}
+\PARstart{D}{ecentralized} social networking has re-emerged as an active area of systems research and engineering, driven by growing concerns over platform censorship, account deplatforming, and the fragility of centrally operated services. Among recent proposals, Nostr (Notes and Other Stuff Transmitted by Relays) has attracted a large developer and user community due to its radical simplicity~\cite{nip01}. Nostr defines exactly two roles: \emph{clients}, which create and sign events with secp256k1 key pairs, and \emph{relays}, which are simple servers that accept events over WebSocket connections, store them, and serve them back to any client that asks. There is no global state, no consensus, and no peer-to-peer gossip between relays; censorship resistance emerges from the assumption that a user can always find \emph{some} relay willing to carry their events.
+
+This minimalism is Nostr's greatest strength, but operational experience, including roughly one year of relay and client development by our team, exposes a structural weakness: the protocol pushes essentially all persistence and consistency responsibilities onto the relay layer while giving relays no incentives and no verifiable obligations. Concretely, we repeatedly observed four classes of problems. First, \emph{data loss}: relays are ordinary servers with finite disks and lifespans; when a relay is shut down or prunes its database, events that exist nowhere else disappear permanently. Second, \emph{synchronization failure}: because relays do not talk to each other, the view of a user's timeline depends entirely on which subset of relays a client happens to query, and different clients routinely observe inconsistent event sets. Third, \emph{unverifiable ordering}: event ordering rests on the \texttt{created\_at} timestamp self-reported by the signer, which is trivially forged and cannot be audited. Fourth, \emph{opaque behavior}: a relay may silently drop, filter, or reorder events, and a client has no way to distinguish a censoring relay from an empty one.
+
+At the same time, a new class of decentralized computing infrastructure has matured. Arweave provides a permanent, pay-once storage network~\cite{arweave}, and AO builds on it a hyper-parallel computer: an actor-oriented execution environment in which any number of independent processes communicate through asynchronous messages, every message is sequenced by scheduler units and permanently archived on Arweave, and process state can be recomputed deterministically by any compute unit from the archived message log~\cite{aospec,aogithub}. This combination of a message log with guaranteed permanence and ordering, plus deterministic re-execution, is precisely the set of properties the Nostr relay layer lacks.
+
+This paper presents \emph{Nostar}\footnote{A portmanteau of \emph{Nostr} and \emph{AR/AO}. Source code: \url{https://github.com/open-nostr/ao-nostr}.}, to our knowledge the first implementation of the Nostr relay function as an AO process. The core idea is simple: instead of running a relay as a WebSocket server on rented hardware, we spawn an AO process, load the relay logic (written in Lua, backed by an in-process SQLite database) into it, and map Nostr's \texttt{EVENT}/\texttt{REQ}/\texttt{EOSE} wire messages onto AO message tags. Every event publication becomes an AO message that is sequenced by a scheduler unit and permanently written to Arweave; the relay's database is merely a cache over this permanent log and can be reconstructed from it at any time, by anyone.
+
+We make the following contributions:
+\begin{itemize}
+\item We identify the persistence, consistency, and verifiability gaps of Nostr's relay layer and argue that they stem from the absence of a shared, ordered, durable message log (Section~\ref{sec:motivation}).
+\item We present a protocol mapping from the Nostr client-relay wire protocol (NIP-01) onto AO's tag-based asynchronous messaging model, preserving Nostr event semantics while replacing WebSocket transport with permanently logged messages (Section~\ref{sec:design}).
+\item We describe two working relay implementations: a legacy-net relay (\texttt{relay.lua}) that answers queries through AO result mechanisms, and a HyperBEAM mainnet relay (\texttt{relay-hb.lua}) that additionally publishes recent events to the \texttt{patch@1.0} device so that clients can read relay state with a single cacheable HTTP GET and apply NIP-01 filters locally (Section~\ref{sec:implementation}).
+\item We present a hybrid client architecture, deployed as a working web application, that treats the AO relay as one relay among many and bridges to the existing WebSocket relay ecosystem (Section~\ref{sec:implementation}).
+\item We provide a qualitative evaluation of the design against conventional relays across durability, ordering, verifiability, censorship behavior, latency, and cost, and discuss limitations including in-process signature verification and query expressiveness (Sections~\ref{sec:evaluation} and~\ref{sec:discussion}).
+\end{itemize}
+
+The remainder of the paper is organized as follows. Section~\ref{sec:background} reviews Nostr, Arweave, AO, and HyperBEAM. Section~\ref{sec:motivation} analyzes the limitations of the conventional relay model. Section~\ref{sec:design} presents the Nostar architecture and protocol mapping. Section~\ref{sec:implementation} details the implementation. Section~\ref{sec:evaluation} gives a qualitative evaluation, Section~\ref{sec:discussion} discusses limitations and future work, Section~\ref{sec:related} surveys related work, and Section~\ref{sec:conclusion} concludes.
+
+\section{Background}
+\label{sec:background}
+
+\subsection{The Nostr Protocol}
+Nostr is specified as a set of Nostr Implementation Possibilities (NIPs), of which NIP-01 defines the mandatory core~\cite{nip01}. The atomic unit of data is the \emph{event}, a JSON object with a fixed schema:
+\begin{equation}
+e = (\mathit{id}, \mathit{pubkey}, \mathit{created\_at}, \mathit{kind}, \mathit{tags}, \mathit{content}, \mathit{sig}),
+\end{equation}
+where $\mathit{id} = \mathrm{SHA\text{-}256}(\mathrm{serialize}(e))$ commits to all other fields except the signature, and $\mathit{sig}$ is a BIP-340 Schnorr signature over $\mathit{id}$ under the secp256k1 key $\mathit{pubkey}$~\cite{bip340}. The integer $\mathit{kind}$ selects application semantics (e.g., kind~0 for profile metadata, kind~1 for short text notes), and $\mathit{tags}$ is a list of lists used for references between events, users, and arbitrary application data.
+
+Clients and relays communicate over WebSocket connections using three principal client-to-relay messages: \texttt{["EVENT", $e$]} publishes an event; \texttt{["REQ", sub, $f_1, f_2, \ldots$]} opens a subscription identified by \texttt{sub} with one or more \emph{filters}; and \texttt{["CLOSE", sub]} terminates it. A filter is a JSON object that may constrain event \texttt{ids}, \texttt{authors}, \texttt{kinds}, tag values, and a \texttt{since}/\texttt{until} time window. The relay responds with \texttt{["EVENT", sub, $e$]} messages for each matching stored event, followed by \texttt{["EOSE", sub]} (end of stored events) to mark the transition from stored to real-time delivery~\cite{nip01}. Figure~\ref{fig:nostr} depicts the conventional deployment: each client independently pushes signed events to, and pulls from, a set of unsynchronized relays.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 0.9cm]
+  \node[actor, fill=nostrpurple!15] (c1) {Client A};
+  \node[actor, fill=nostrpurple!15, below=1.1cm of c1] (c2) {Client B};
+  \node[actor, fill=nostrpurple!15, below=1.1cm of c2] (c3) {Client C};
+
+  \node[box, right=2.2cm of c1, fill=ltgray] (r1) {Relay 1\\ \tiny WebSocket};
+  \node[box, right=2.2cm of c2, fill=ltgray] (r2) {Relay 2\\ \tiny WebSocket};
+  \node[box, right=2.2cm of c3, fill=ltgray] (r3) {Relay 3\\ \tiny WebSocket};
+
+  \draw[arr] (c1) -- node[lbl, above, sloped] {EVENT / REQ} (r1);
+  \draw[arr] (c1) -- (r2);
+  \draw[arr] (c2) -- (r1);
+  \draw[arr] (c2) -- (r2);
+  \draw[arr] (c2) -- node[lbl, above, sloped] {} (r3);
+  \draw[arr] (c3) -- (r3);
+
+  \node[lbl, right=0.35cm of r1, text=red!70!black] (x1) {ephemeral\\ storage};
+  \node[lbl, right=0.35cm of r2, text=red!70!black] (x2) {no relay-to-\\ relay sync};
+  \node[lbl, right=0.35cm of r3, text=red!70!black] (x3) {self-reported\\ timestamps};
+
+  \draw[dashed, red!60] (r1) -- node[lbl, left, text=red!70!black] {$\times$} (r2);
+  \draw[dashed, red!60] (r2) -- node[lbl, left, text=red!70!black] {$\times$} (r3);
+\end{tikzpicture}
+\caption{The conventional Nostr client-relay architecture. Clients sign events and push them to independently operated relays. Relays never synchronize with one another (dashed crossed links), store events on ephemeral local disks, and order them by client-supplied timestamps.}
+\label{fig:nostr}
+\end{figure}
+
+Crucially, NIP-01 imposes \emph{no} durability, availability, or completeness obligations on relays. A relay MAY store events and is free to reject, prune, or filter them arbitrarily. All trust decisions are left to clients choosing which relays to speak to.
+
+\subsection{Arweave: Permanent Storage}
+Arweave is a storage-oriented blockchain that offers permanent data storage under a one-time, upfront fee~\cite{arweave}. Miners are incentivized, through the succinct proofs of random access mechanism, to store rare blocks; an endowment model amortizes the declining cost of storage so that a single payment funds replication effectively in perpetuity. Data items are content-addressed by transaction identifiers and are served over HTTP gateways. Arweave itself is deliberately computation-poor: it orders and stores data, but does not execute smart contracts at the base layer, which historically motivated lazily evaluated computation paradigms over its data, culminating in AO.
+
+\subsection{AO: A Hyper-Parallel Actor Computer}
+AO is a decentralized computing system that adopts the actor model~\cite{hewitt} at network scale: computation is organized into \emph{processes}, each with private state, that interact exclusively via asynchronous \emph{messages}~\cite{aospec}. AO deliberately avoids a globally replicated state machine. Instead, the network is composed of three unit types, shown in Figure~\ref{fig:ao}:
+
+\begin{itemize}
+\item \textbf{Messenger Units (MUs)} accept signed messages from users, verify them, and relay them into the network, \emph{cranking} any resulting outbox messages onward to their target processes.
+\item \textbf{Scheduler Units (SUs)} assign each message destined for a process a unique, monotonically increasing slot number, establishing a total order per process, and upload the ordered messages to Arweave, making the process's full input history permanent.
+\item \textbf{Compute Units (CUs)} deterministically evaluate a process's state by replaying its ordered message log against its module code (typically WebAssembly), returning signed attestations of the resulting state and outbox.
+\end{itemize}
+
+Because the complete, ordered input log of every process is stored on Arweave, process state is \emph{holographic}: it need not be stored anywhere authoritatively, since any CU can recompute it on demand and any observer can verify a claimed state by re-execution~\cite{aospec}. Processes are created by uploading a module (e.g., a Lua interpreter compiled to WebAssembly) and spawning an instance of it; the \texttt{aos} operating environment provides a Lua runtime with a \texttt{Handlers} abstraction for registering message handlers keyed on message tags~\cite{aocookbook}.
+
+\begin{figure}[!t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[node distance=0.5cm and 0.6cm]
+  \node[actor, fill=nostrpurple!15] (user) {User /\\ Client};
+  \node[box, right=0.9cm of user, fill=aoblue!12] (mu) {\textbf{MU}\\ Messenger\\ Unit};
+  \node[box, right=0.9cm of mu, fill=aoblue!25] (su) {\textbf{SU}\\ Scheduler\\ Unit};
+  \node[box, right=0.9cm of su, fill=aoblue!12] (cu) {\textbf{CU}\\ Compute\\ Unit};
+
+  \node[wbox, below=1.0cm of su, fill=arorange!15, minimum width=4.5cm] (ar) {\textbf{Arweave}\\ permanent, ordered message log};
+
+  \node[box, above=0.75cm of cu, fill=stgreen!12] (proc) {AO Process\\ \tiny WASM module + state};
+
+  \draw[arr] (user) -- node[lbl, above] {signed\\ message} (mu);
+  \draw[arr] (mu) -- node[lbl, above] {forward} (su);
+  \draw[arr] (su) -- node[lbl, above] {slot $n$} (cu);
+  \draw[arr] (su) -- node[lbl, right] {archive} (ar);
+  \draw[darr] (cu) -- node[lbl, right] {replay /\\ evaluate} (proc);
+  \draw[arr] (ar.east) -| node[lbl, below right=0.05cm and -0.6cm] {full history} (cu.south);
+  \draw[arr, dashed] (cu.north west) to[bend right=25] node[lbl, above] {results / outbox} (mu.north);
+\end{tikzpicture}%
+}
+\caption{AO architecture. A signed message travels from the user through a messenger unit (MU) to a scheduler unit (SU), which assigns it a slot in the target process's total order and archives it on Arweave. Compute units (CUs) deterministically recompute process state from the archived log; results and outbox messages are cranked back through MUs.}
+\label{fig:ao}
+\end{figure}
+
+\subsection{HyperBEAM and the patch Device}
+HyperBEAM is the Erlang-based mainnet implementation of AO-Core, the generalized protocol underlying AO~\cite{hyperbeam}. AO-Core models computation as HTTP-addressable paths over composable \emph{devices}; a process is one such device (\texttt{process@1.0}). Two aspects matter for this work. First, HyperBEAM removes the legacy \texttt{dryrun} read pattern, in which every read triggered a full CU evaluation. Second, it introduces the \texttt{patch@1.0} device, which lets a process push selected parts of its state into an HTTP-cacheable key-value cache; external clients then read this state with plain GET requests of the form \texttt{/\textless pid\textgreater\~{}process@1.0/now/cache/\textless key\textgreater}, without invoking a CU at all~\cite{hyperbeamnodryrun}. This read path is central to our mainnet relay design in Section~\ref{sec:implementation}.
+
+\section{Problem Analysis: The Relay Gap}
+\label{sec:motivation}
+We frame the deficiencies of the conventional relay layer as the absence of three properties that distributed systems normally obtain from a shared log.
+
+\subsubsection*{P1: Durability}
+A Nostr event exists only as long as at least one reachable relay retains it. Relays are typically donation-funded and routinely prune old events; several large public relays have shut down with no migration path. Nostr's design assumes clients mitigate this by multi-publishing to $k$ relays, but the resulting durability is the union of $k$ independent, unaccountable promises. There is no notion of an event being \emph{permanently settled}.
+
+\subsubsection*{P2: Consistent Ordering}
+NIP-01 orders query results by the event's \texttt{created\_at} field, a client-chosen integer. Nothing prevents backdating or future-dating. Because relays receive events at different times and apply their own tie-breaking, two clients querying different relays can observe mutually inconsistent timelines, and no third party can adjudicate which order is correct. Applications that need a trustworthy order (auctions, edit histories, or revocations such as NIP-09 deletions racing the events they delete) cannot get one from the protocol.
+
+\subsubsection*{P3: Verifiability}
+Event \emph{contents} are self-authenticating via signatures, but the \emph{relay's behavior} is not. A relay that silently drops a user's events, or returns a filtered subset for a query, produces responses indistinguishable from honest ones. Auditing would require the relay's full input history, which is precisely what relays do not expose.
+
+Our thesis is that all three gaps are closed simultaneously if the relay's input stream is written to a permanent, totally ordered, publicly replayable log, and that AO provides exactly this substrate while remaining programmable enough to host the relay's query logic itself.
+
+\section{System Design}
+\label{sec:design}
+
+\subsection{Overview}
+Nostar implements a Nostr relay as a single AO process. Figure~\ref{fig:arch} shows the overall architecture. Clients construct and sign ordinary NIP-01 events with their Nostr secp256k1 keys, exactly as they would for a WebSocket relay. Instead of opening a WebSocket, the client wraps the event (or filter set) in an AO message addressed to the relay process and hands it to a messenger unit, signing the outer message with the user's Arweave/AO wallet. The SU assigns the message a slot, archives it on Arweave, and CUs evaluate the relay process's handler, which validates, stores, and indexes the inner Nostr event in an in-process SQLite database. Queries follow the same path (legacy net) or short-circuit through the HyperBEAM patch cache (mainnet).
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 0.8cm]
+  % Clients
+  \node[actor, fill=nostrpurple!15] (web) {Web Client\\ \tiny React + aoconnect};
+  \node[actor, fill=nostrpurple!15, below=0.5cm of web] (aos) {aos Console\\ \tiny Send(\{...\})};
+
+  % AO network group
+  \node[box, right=1.6cm of web, fill=aoblue!12] (mu) {MU};
+  \node[box, right=0.8cm of mu, fill=aoblue!25] (su) {SU\\ \tiny slot order};
+  \node[box, right=0.8cm of su, fill=aoblue!12] (cu) {CU};
+
+  % Relay process
+  \node[wbox, right=1.3cm of cu, fill=stgreen!12, minimum width=3.4cm, minimum height=2.3cm] (relay) {};
+  \node[font=\scriptsize\bfseries, anchor=north] at ($(relay.north)+(0,-0.08)$) {Relay Process (Lua)};
+  \node[box, minimum width=2.8cm, fill=white] at ($(relay.center)+(0,0.18)$) (handlers) {\tiny Handlers: EVENT / REQ};
+  \node[box, minimum width=2.8cm, fill=white] at ($(relay.center)+(0,-0.55)$) (sqlite) {\tiny SQLite \texttt{events} table};
+
+  % Arweave
+  \node[wbox, below=1.5cm of su, fill=arorange!15, minimum width=5.2cm] (ar) {\textbf{Arweave}: permanent ordered log of all relay input messages};
+
+  % patch cache
+  \node[wbox, above=0.9cm of relay, fill=aoblue!8] (patch) {\texttt{patch@1.0} cache\\ \tiny /\textless pid\textgreater~process@1.0/now/cache/events};
+
+  \draw[arr] (web) -- node[lbl, above] {AO msg\\ \tiny Action=EVENT/REQ} (mu);
+  \draw[arr] (aos.east) -| ($(mu.south)+(0,-0.001)$);
+  \draw[arr] (mu) -- (su);
+  \draw[arr] (su) -- (cu);
+  \draw[arr] (su) -- node[lbl, right] {archive} (ar);
+  \draw[arr] (cu) -- node[lbl, above] {evaluate} (relay.west |- cu);
+  \draw[arr] (handlers) -- (sqlite);
+  \draw[arr] (relay.north) -- node[lbl, right] {push recent\\ events} (patch.south);
+  \draw[arr, dashed] (patch.west) -| node[lbl, above left=0.03cm and 0.4cm] {HTTP GET (cached read path)} (web.north);
+  \draw[arr] (ar.east) -| node[lbl, below right=0.1cm and -1.2cm] {replay $\Rightarrow$ rebuild state} (relay.south);
+\end{tikzpicture}
+\caption{Nostar system architecture. Nostr events travel as AO messages through MU and SU into the relay process, whose handlers persist them in an in-process SQLite database. The SU archives every input on Arweave, from which the relay's state can be rebuilt by any compute unit. On HyperBEAM, the relay additionally pushes recent events into the \texttt{patch@1.0} cache, giving clients a CU-free HTTP read path (dashed).}
+\label{fig:arch}
+\end{figure*}
+
+The design preserves a strict separation between the two key domains. Nostr identity (the secp256k1 \texttt{pubkey} inside the event) is untouched: events remain valid NIP-01 objects verifiable by any existing Nostr software. AO identity (the RSA/ECDSA wallet signing the outer message) governs transport and is what the AO network authenticates. A user therefore holds two keys, and the relay records both the inner event and, implicitly through the archived message, the outer sender.
+
+\subsection{Protocol Mapping}
+\label{sec:mapping}
+AO messages are collections of tags plus a data payload, so the WebSocket framing of NIP-01 must be re-expressed. Table~\ref{tab:mapping} summarizes the mapping. The NIP-01 verb becomes the AO \texttt{Action} tag; the JSON body (an event object for \texttt{EVENT}, a filter array for \texttt{REQ}) is base64-encoded and carried in the message \texttt{Data} field, which avoids interference between JSON metacharacters and AO tag encoding. Responses are emitted by the relay process into its outbox: query results are returned as a base64-encoded JSON array addressed to the requester (\texttt{msg.From}), followed by a message with \texttt{Action=EOSE} preserving Nostr's end-of-stored-events signal. Errors map to \texttt{Action=ERROR} messages.
+
+\begin{table}[!t]
+\caption{Mapping of NIP-01 wire messages onto AO messages.}
+\label{tab:mapping}
+\centering
+\scriptsize
+\begin{tabular}{p{2.3cm}p{5.4cm}}
+\toprule
+\textbf{NIP-01 (WebSocket)} & \textbf{Nostar (AO message)} \\
+\midrule
+\texttt{["EVENT", e]} & Tags: \texttt{Target}=relay pid, \texttt{Action}=\texttt{EVENT}; \texttt{Data}=base64(JSON $e$) \\
+\texttt{["REQ", sub, f...]} & Tags: \texttt{Target}=relay pid, \texttt{Action}=\texttt{REQ}; \texttt{Data}=base64(JSON $[f_1,\ldots]$) \\
+\texttt{["OK", id, ...]} & Outbox message to \texttt{msg.From} with \texttt{["OK", id]} payload \\
+\texttt{["EVENT", sub, e]} (results) & Outbox message to \texttt{msg.From}; \texttt{Data}=base64(JSON array of events) \\
+\texttt{["EOSE", sub]} & Outbox message, \texttt{Action}=\texttt{EOSE} \\
+\texttt{["NOTICE", msg]} & Outbox message, \texttt{Action}=\texttt{ERROR} \\
+\texttt{["CLOSE", sub]} & Not needed (no persistent connection) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two semantic differences follow from the transport change. First, there are no long-lived subscriptions: a \texttt{REQ} is a one-shot query returning stored events, and live updates are obtained by polling or, on HyperBEAM, by re-reading the patch cache; \texttt{CLOSE} therefore has no counterpart. Second, ordering authority moves. In vanilla Nostr the only order is \texttt{created\_at}; in Nostar every accepted event additionally has the SU-assigned slot number of its enclosing message, which is a network-attested, monotone arrival order that applications can consult when self-reported timestamps conflict (P2).
+
+\subsection{Relay Process Design}
+The relay process holds its working state in an in-process SQLite database (AO's aos environment provides an \texttt{lsqlite3}-enabled WebAssembly module) with a single \texttt{events} table mirroring the NIP-01 schema, shown in Figure~\ref{fig:schema}. Identifiers, public keys, and signatures are stored as BLOBs (raw bytes decoded from hex) to halve index size; tags are stored as JSON. The primary key on \texttt{id} makes event insertion idempotent (\texttt{REPLACE INTO}), which is essential because deterministic replay of the message log must converge to the same state regardless of duplicate deliveries.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[node distance=0.4cm and 1.0cm]
+  \node[draw, rounded corners=2pt, fill=nostrpurple!10, font=\scriptsize, align=left, inner sep=6pt] (json) {
+    \textbf{NIP-01 event (JSON)}\\[1pt]
+    \texttt{id: hex(32B)}\\
+    \texttt{pubkey: hex(32B)}\\
+    \texttt{created\_at: int}\\
+    \texttt{kind: int}\\
+    \texttt{tags: [[...]]}\\
+    \texttt{content: string}\\
+    \texttt{sig: hex(64B)}
+  };
+  \node[draw, rounded corners=2pt, fill=stgreen!10, font=\scriptsize, align=left, inner sep=6pt, right=1.5cm of json] (sql) {
+    \textbf{SQLite \texttt{events} table}\\[1pt]
+    \texttt{id BLOB PK}\\
+    \texttt{pubkey BLOB}\\
+    \texttt{created\_at INTEGER}\\
+    \texttt{kind INTEGER}\\
+    \texttt{tags JSONB}\\
+    \texttt{content TEXT}\\
+    \texttt{sig BLOB}
+  };
+  \draw[arr] ($(json.east)+(0,0.55)$) -- node[lbl, above] {hex$\to$blob} ($(sql.west)+(0,0.55)$);
+  \draw[arr] ($(json.east)+(0,-0.15)$) -- node[lbl, above] {verbatim} ($(sql.west)+(0,-0.15)$);
+  \draw[arr] ($(json.east)+(0,-0.85)$) -- node[lbl, above] {json encode} ($(sql.west)+(0,-0.85)$);
+\end{tikzpicture}
+\caption{Data mapping between the NIP-01 event schema and the relay's SQLite storage. Hex-encoded cryptographic fields are stored as raw BLOBs; the \texttt{id} primary key makes insertion idempotent under replay.}
+\label{fig:schema}
+\end{figure}
+
+It is worth emphasizing what the SQLite database is \emph{not}: it is not the system of record. The authoritative state of the relay is the ordered message log on Arweave; the database is a deterministic function of that log, materialized inside whichever CU evaluates the process (Figure~\ref{fig:arch}, bottom arrow). If every CU forgot the process tomorrow, the relay, including every event it ever accepted, would be reconstructed exactly by replay. This inverts the durability relationship of a conventional relay, where the database \emph{is} the record and its loss is unrecoverable (P1). It also makes the relay auditable: any party can replay the public log and check that the relay's answers are consistent with its inputs (P3).
+
+\subsection{Read Paths}
+\label{sec:readpaths}
+Writes are uniform across AO variants, but reads differ, as shown in Figure~\ref{fig:seq}.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  % lifelines
+  \foreach \x/\name/\lab in {0/cl/Client, 2.3/mu/MU, 4.4/su/SU, 6.5/pr/{Relay (CU)}}{
+    \node[actor, minimum width=1.5cm] (\name) at (\x,0) {\lab};
+    \draw[thick, gray] (\name.south) -- ++(0,-5.4);
+  }
+  % EVENT publish
+  \draw[arr] (0,-0.7) -- node[lbl, above] {\texttt{Action=EVENT}, Data=b64(e)} (2.3,-0.7);
+  \draw[arr] (2.3,-1.1) -- node[lbl, above] {forward} (4.4,-1.1);
+  \draw[arr] (4.4,-1.5) -- node[lbl, above] {slot $n$} (6.5,-1.5);
+  \node[lbl, right=0.05cm, text=arorange!80!black] at (4.4,-1.9) {archive on Arweave};
+  \node[lbl, right=0.1cm, text=stgreen!60!black] at (6.5,-1.5) {insert into\\ SQLite;\\ patch cache};
+  \draw[arr, dashed] (6.5,-2.3) -- node[lbl, above] {\texttt{["OK", id]}} (0,-2.3);
+  % separator
+  \draw[dotted, gray] (-0.8,-2.8) -- (7.8,-2.8);
+  % REQ query legacy
+  \draw[arr] (0,-3.3) -- node[lbl, above] {\texttt{Action=REQ}, Data=b64(filters)} (2.3,-3.3);
+  \draw[arr] (2.3,-3.7) -- (4.4,-3.7);
+  \draw[arr] (4.4,-4.1) -- node[lbl, above] {slot $n{+}1$} (6.5,-4.1);
+  \node[lbl, right=0.1cm, text=stgreen!60!black] at (6.5,-4.1) {SQL query};
+  \draw[arr, dashed] (6.5,-4.7) -- node[lbl, above] {b64(events) $+$ \texttt{EOSE}} (0,-4.7);
+\end{tikzpicture}
+\caption{Message sequence for publishing (top) and the legacy-net query path (bottom). Every client interaction is itself an archived, ordered AO message; responses return through the process outbox.}
+\label{fig:seq}
+\end{figure}
+
+\subsubsection{Legacy read path}
+On AO legacy net, a \texttt{REQ} is sent as a normal message (or evaluated as a \texttt{dryrun}, which executes the handler on a CU without committing the message). The handler compiles the NIP-01 filter array into a SQL \texttt{WHERE} clause and returns matching rows through the outbox. This path gives full NIP-01 filter semantics server-side but costs a CU evaluation per query.
+
+\subsubsection{HyperBEAM read path}
+On HyperBEAM, \texttt{dryrun} no longer exists, and per-query CU evaluation would be needlessly expensive for the dominant workload (timeline reads). The mainnet relay therefore adopts a \emph{write-through cache} strategy: after every accepted event, the handler queries the most recent 1{,}000 events and pushes them, JSON-encoded, to the \texttt{patch@1.0} device under the key \texttt{events}. Clients then issue a single HTTP GET to
+\texttt{/\textless pid\textgreater\~{}process@1.0/now/cache/events}
+against any HyperBEAM node and apply NIP-01 filters \emph{locally}. This moves filter evaluation to the client but makes reads CDN-cacheable, latency-competitive with conventional relays, and free of compute cost. The two paths coexist: complex or historical queries can still be answered by the in-process SQL engine.
+
+\subsection{Hybrid Client}
+Nostar does not aim to replace the WebSocket relay ecosystem but to anchor it. The reference client (a React application) treats the AO relay as one entry in its relay set alongside conventional relays such as \texttt{relay.damus.io}: events are signed once with the user's Nostr key, then fanned out both to WebSocket relays (for immediacy and reach) and to the AO relay (for permanence and verifiable ordering). Reads merge both sources and deduplicate on event \texttt{id}, which is safe because identical ids imply identical signed content. Figure~\ref{fig:hybrid} illustrates this deployment. The client uses \texttt{@permaweb/aoconnect} for AO messaging and reads HyperBEAM state through a gateway node.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+  \node[actor, fill=nostrpurple!15, minimum width=2.4cm] (client) at (0,0) {Hybrid Client\\ \tiny sign once with Nostr key};
+
+  \node[box, fill=ltgray] (ws1) at (4.9,1.3) {WS Relay 1};
+  \node[box, fill=ltgray] (ws2) at (4.9,0.35) {WS Relay 2};
+  \node[wbox, fill=stgreen!12] (aorelay) at (4.9,-0.9) {AO Relay Process\\ \tiny permanent + ordered};
+  \node[wbox, fill=arorange!15] (arw) at (4.9,-2.2) {Arweave};
+
+  % orthogonal fan-out trunk
+  \draw[arr] (client.east) -- ++(0.7,0) |- (ws1.west);
+  \draw[arr] (client.east) -- ++(0.7,0) |- (ws2.west);
+  \draw[arr] (client.east) -- ++(0.7,0) |- (aorelay.west);
+  \node[lbl, below] at ($(client.east)+(0.38,-0.06)$) {fan-out:\\ EVENT};
+
+  \draw[arr] (aorelay) -- node[lbl, right] {archived} (arw);
+
+  % dashed merge returns (orthogonal, routed over the top)
+  \draw[arr, dashed] (ws1.north) -- ++(0,0.35) -| node[lbl, above, pos=0.25] {merge + dedup by id} (client.north);
+  \draw[arr, dashed] (aorelay.west) -- ++(-1.0,0) -| (client.south);
+\end{tikzpicture}
+\caption{Hybrid deployment. The client signs each event once and fans it out to conventional WebSocket relays (low-latency distribution) and to the AO relay (permanent settlement). Reads merge both sources, deduplicating on event id.}
+\label{fig:hybrid}
+\end{figure}
+
+\section{Implementation}
+\label{sec:implementation}
+The system comprises roughly 2{,}300 lines of Lua process code and a TypeScript/React web client. We describe the two relay variants and operational aspects.
+
+\subsection{Legacy Relay: relay.lua}
+The legacy relay registers two handlers with the aos \texttt{Handlers} API, dispatched on the \texttt{Action} tag. Listing~\ref{lst:publish} shows the core of the publish path.
+
+\begin{lstlisting}[language={[5.1]Lua}, caption={Event publication handler (abridged from \texttt{relay.lua}).}, label={lst:publish}]
+Handlers.add("Publish",
+  Handlers.utils.hasMatchingTag("Action", "EVENT"),
+  function(msg)
+    local event = json.decode(
+      base64.decode(msg.Data))
+    local stmt = DB:prepare [[
+      REPLACE INTO events
+        (id, kind, pubkey, created_at,
+         content, tags, sig)
+      VALUES (:id, :kind, :pubkey,
+        :created_at, :content, :tags, :sig);
+    ]]
+    stmt:bind_names({
+      id      = fromhex(event.id),
+      kind    = event.kind,
+      pubkey  = fromhex(event.pubkey),
+      created_at = event.created_at,
+      content = event.content,
+      tags    = json.encode(event.tags),
+      sig     = fromhex(event.sig)
+    })
+    stmt:step(); stmt:reset()
+    ao.send({ Target = msg.From,
+      Data = "['OK', " .. event.id .. "]" })
+  end)
+\end{lstlisting}
+
+The query handler compiles a NIP-01 filter array into SQL. Each filter contributes conditions for \texttt{ids}, \texttt{authors} (hex-decoded to BLOBs for index comparison), \texttt{kinds}, \texttt{since}, and \texttt{until}; conditions are conjoined and results ordered by \texttt{created\_at DESC}. Results are JSON- and base64-encoded into an outbox message, followed by an \texttt{EOSE} message, mirroring NIP-01's stored-events contract.
+
+Deploying requires a WebAssembly module with SQLite support. Rather than bundling \texttt{lsqlite3} manually, the process is spawned directly from the community \texttt{aos-sqlite} module:
+\begin{lstlisting}[language=bash, caption={Spawning a SQLite-enabled relay process.}]
+aos relay_test \
+  --module=GYrbbe0VbHim_7Hi6zrOpHQXrSQz07XNtwCnfbFo2I0
+.load relay.lua
+\end{lstlisting}
+after which any AO wallet can interact with it, e.g.\ \texttt{Send(\{Target = pid, Action = "EVENT", Data = b64\})}.
+
+\subsection{Mainnet Relay: relay-hb.lua}
+The HyperBEAM variant keeps the storage and query logic intact and adds the write-through cache described in Section~\ref{sec:readpaths}:
+
+\begin{lstlisting}[language={[5.1]Lua}, caption={Publishing relay state to the \texttt{patch@1.0} cache.}, label={lst:patch}]
+local function syncEvents()
+  local stmt = DB:prepare(
+    "SELECT * FROM events " ..
+    "ORDER BY created_at DESC LIMIT 1000;")
+  local rows = query(stmt)
+  Send({ device = 'patch@1.0',
+         cache = { events = json.encode(rows) } })
+end
+-- called after every accepted EVENT,
+-- and once at load time so the key exists
+syncEvents()
+\end{lstlisting}
+
+The cache is repopulated after every write and once at module load, so the \texttt{events} key is always readable. The 1{,}000-event window bounds the cache object's size; older events remain in SQLite (and, authoritatively, in the Arweave log) and are reachable through the message-based query path.
+
+\subsection{Client Integration}
+The web client signs NIP-01 events with the user's Nostr key (browser extension or local key), then wraps them for AO using \texttt{@permaweb/aoconnect}'s \texttt{message()} with a wallet-backed data-item signer. Reads on HyperBEAM are plain \texttt{fetch()} calls against a gateway node (the deployment uses \texttt{cache.forward.computer} in front of the canonical \texttt{push.forward.computer} node for reachability), followed by client-side NIP-01 filtering. The same codebase concurrently maintains WebSocket connections to conventional relays and merges the two event streams by id, implementing the hybrid model of Figure~\ref{fig:hybrid}. Beyond the relay itself, the repository includes a proof-of-concept social application (\texttt{life-app-hb.lua}) that runs entirely as an AO process, keeping profiles, posts, replies, likes, and bounties in SQLite and publishing them through the same patch-cache pattern, demonstrating that AO can host not only the relay but Nostr-adjacent application logic.
+
+\section{Qualitative Evaluation}
+\label{sec:evaluation}
+We evaluate Nostar against the conventional relay model along the dimensions motivated in Section~\ref{sec:motivation}. Table~\ref{tab:compare} summarizes the comparison; we discuss each row and the associated trade-offs. We deliberately refrain from micro-benchmarks: publication latency on AO is dominated by network-level scheduling and archival, which vary with network conditions and are not attributable to our relay logic.
+
+\begin{table*}[!t]
+\caption{Qualitative comparison of the conventional Nostr relay model and the Nostar AO relay.}
+\label{tab:compare}
+\centering
+\scriptsize
+\begin{tabular}{p{2.6cm}p{4.6cm}p{4.6cm}p{3.6cm}}
+\toprule
+\textbf{Property} & \textbf{Conventional relay} & \textbf{Nostar (AO relay)} & \textbf{Mechanism} \\
+\midrule
+Durability (P1) & Best-effort; lost if operator prunes or shuts down & Permanent; every accepted message archived on Arweave & SU archival + storage endowment \\
+State recovery & Impossible without operator backups & Deterministic replay by any CU & Holographic state \\
+Ordering (P2) & Self-reported \texttt{created\_at} only & \texttt{created\_at} $+$ network-attested SU slot order & Per-process total order \\
+Auditability (P3) & None; behavior opaque & Full input log public; answers recomputable & Replay + signed CU attestations \\
+Censorship locus & Relay operator (silent) & Visible at MU/SU boundary; accepted history immutable & Public message log \\
+Identity & Nostr secp256k1 only & Nostr key (content) $+$ AO wallet (transport) & Dual-key design \\
+Live subscriptions & Native (WebSocket push) & Polling / cache re-read; no push & One-shot REQ \\
+Read latency & Single WS round-trip & HTTP GET on cached state (HyperBEAM); CU evaluation (legacy) & \texttt{patch@1.0} cache \\
+Write latency & Milliseconds & Seconds (scheduling + archival) & Base-layer settlement \\
+Cost model & Operator-subsidized, unpriced & Pay-per-message (storage fee) & Arweave one-time fee \\
+Query power & Full NIP-01 filters server-side & Full filters via SQL (message path); client-side filters (cache path) & SQLite in process \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Durability and Recovery}
+Every \texttt{EVENT} message accepted by the relay is, by construction, an Arweave transaction sequenced by the SU. Durability therefore no longer depends on the relay operator at all; it reduces to Arweave's storage-endowment economics~\cite{arweave}. The relay process itself becomes disposable: its SQLite state is a pure function of the archived log, so loss of the process (e.g., all CUs evicting it) is recoverable by replay, and relay \emph{forking}, spawning a new process that replays the same event history, is a first-class operation rather than a data-recovery emergency. This inverts P1.
+
+\subsection{Ordering}
+Nostar retains \texttt{created\_at} for NIP-01 compatibility but gains a second, stronger clock: the SU slot number of the enclosing message. Slot order is assigned by the network, monotone, gap-free per process, and attested by SU signatures. Applications needing arbitration (deletion races, edit sequences, first-claim semantics) can order by slot instead of by forgeable timestamps, addressing P2. The limitation is scope: slot order is per-relay-process; two Nostar relays define two orders, and cross-relay ordering would require a merge rule (e.g., Arweave block height) with coarser granularity.
+
+\subsection{Verifiability and Censorship}
+Because the relay's complete input history is public, any observer can replay it and verify that query answers are exactly the database the log implies (P3). Censorship is not made impossible (an MU can refuse to forward, an SU can refuse to schedule), but it is made \emph{visible and non-retroactive}: refusal happens at a signed, observable boundary, the user can route around it through another MU or SU arrangement, and once a message is scheduled it cannot be silently unwritten. This is a strictly weaker censorship surface than a conventional relay, which can drop events at any time, before or after acceptance, without trace.
+
+\subsection{Latency and Cost}
+The costs are real. Publication requires network scheduling and base-layer settlement, taking seconds rather than the milliseconds of a WebSocket write, and each message carries an Arweave storage fee, whereas conventional relays are free at the point of use. Reads on the HyperBEAM path are competitive, requiring only a single cacheable HTTP GET, but the 1{,}000-event patch window means deep-history reads fall back to the slower message path. Live delivery is poll-based; Nostr's push-style subscriptions have no direct equivalent. We view the hybrid client as the practical answer: WebSocket relays provide the fast, cheap, lossy layer, while the AO relay provides the slow, priced, permanent layer, and applications choose per event which guarantees to pay for.
+
+\section{Discussion, Limitations, and Future Work}
+\label{sec:discussion}
+\subsubsection*{Signature verification}
+The current relay stores events without verifying their BIP-340 signatures in-process; verification is performed by clients on read, as is common in Nostr clients. This is a pragmatic gap, not a design one: an secp256k1 Schnorr verifier compiled into the WebAssembly module would let the relay reject invalid events at ingestion, and because verification would then be part of deterministic replay, \emph{every} CU would re-check every signature. We consider this the highest-priority extension.
+
+\subsubsection*{Query expressiveness}
+Tag-based filters (\texttt{\#e}, \texttt{\#p}) and \texttt{limit} are not yet compiled to SQL, and the patch-cache path supports only client-side filtering over a bounded window. The SQL substrate makes richer indexing straightforward (generated columns over the JSON tags), and AO's process model suggests a more radical option: outsourcing search to dedicated indexer processes that subscribe to the relay's log (e.g., full-text search engines running elsewhere on AO), which the relay can reference by process id.
+
+\subsubsection*{Economic sustainability}
+Nostar makes relay economics explicit: whoever signs the AO message pays for its permanence. This removes the altruism assumption of conventional relays but raises interface questions (fee estimation in clients, sponsored writes, spam economics under pay-per-event). Notably, pay-per-message is itself a spam deterrent that conventional relays lack.
+
+\subsubsection*{Scaling}
+A single relay process is sequential by construction (one SU-ordered log). AO's answer to scale is horizontal: many relay processes, sharded by community, topic, or kind, mirroring how the Nostr ecosystem already shards across relays, with the important difference that Nostar shards share a common permanent substrate and can be merged deterministically. Characterizing throughput limits of a single process, and the cost of the per-write patch resync at larger windows, requires the quantitative study we leave to future work.
+
+\section{Related Work}
+\label{sec:related}
+\subsubsection*{Federated and decentralized social protocols}
+ActivityPub~\cite{activitypub} federates independently administered servers; identity is bound to a home server, and server death can strand identities and content, a coupling that Nostr's key-based identity avoids and Nostar's permanence further hardens. Farcaster~\cite{farcaster} stores identities on-chain and messages in hubs with bounded per-user storage under CRDT semantics; hubs replicate a shared state but discard data beyond storage limits, whereas Nostar's log is unbounded-retention by design. AT Protocol/Bluesky~\cite{atproto} makes user data repositories portable through content-addressed, signed repos, but hosting and indexing remain conventional services. Lens-style on-chain social graphs put social state in smart contracts on general-purpose blockchains, paying replicated-consensus prices for every interaction; AO's per-process ordering avoids global consensus over unrelated processes.
+
+\subsubsection*{Nostr persistence efforts}
+Within the Nostr ecosystem, durability is addressed by relay federation via client multi-publish, paid relays with retention promises, and archival projects that mirror relay contents to external stores, including to Arweave via gateway uploads. These approaches archive events \emph{outside} the relay abstraction; Nostar differs in making the relay itself the permanent object: queries, not just blobs, run against the durable substrate, and relay behavior is replayable.
+
+\subsubsection*{Compute over permanent storage}
+Nostar inherits its trust model from lazily evaluated computation over Arweave: SmartWeave-style contracts derive state on demand from logged inputs, and AO generalizes this to concurrent, message-passing processes with dedicated scheduling and compute markets~\cite{aospec,hyperbeam}. Our contribution is the application of this substrate to a live, widely deployed messaging protocol, and the identification of the patch-cache pattern as the bridge between holographic state and Web-latency reads.
+
+\section{Conclusion}
+\label{sec:conclusion}
+We presented Nostar, an implementation of the Nostr relay function as a process on the AO decentralized computer. By transporting NIP-01 events as scheduler-ordered, permanently archived AO messages and hosting the relay's storage and query logic in a deterministic Lua/SQLite process, Nostar converts the relay from an unaccountable server into a replayable, auditable, permanent object: events cannot be lost (durability), acquire a network-attested order (consistency), and relay behavior can be verified by re-execution (verifiability). A HyperBEAM patch-cache read path restores Web-competitive read latency, and a hybrid client design lets the permanent relay coexist with, rather than replace, the existing WebSocket ecosystem. The costs are honest ones: per-message storage fees, seconds-scale publication latency, and poll-based delivery. We believe this division of labor, with ephemeral relays for speed and a permanent computer for settlement, is a natural evolution for Nostr, and that in-process signature verification, richer indexing, and a quantitative performance study are the immediate next steps.
+
+\begin{thebibliography}{00}
+\bibitem{nip01} fiatjaf et al., ``NIP-01: Basic protocol flow description,'' Nostr Implementation Possibilities, 2024. [Online]. Available: \url{https://github.com/nostr-protocol/nips/blob/master/01.md}
+\bibitem{arweave} S. Williams, V. Diordiiev, L. Berman, and I. Uemlianin, ``Arweave: A protocol for economically sustainable information permanence,'' Arweave Yellow Paper, 2019. [Online]. Available: \url{https://www.arweave.org/yellow-paper.pdf}
+\bibitem{aospec} S. Williams, T. Wilkinson et al., ``AO: The computer. A decentralized, permissionless supercomputer,'' AO Protocol Specification, Forward Research, 2024. [Online]. Available: \url{https://ao.arweave.dev/specs}
+\bibitem{aogithub} Permaweb contributors, ``ao: The AO component and tools monorepo,'' GitHub repository, 2024. [Online]. Available: \url{https://github.com/permaweb/ao}
+\bibitem{bip340} P. Wuille, J. Nick, and T. Ruffing, ``BIP-340: Schnorr signatures for secp256k1,'' Bitcoin Improvement Proposals, 2020. [Online]. Available: \url{https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki}
+\bibitem{hewitt} C. Hewitt, P. Bishop, and R. Steiger, ``A universal modular ACTOR formalism for artificial intelligence,'' in \emph{Proc. 3rd Int. Joint Conf. Artificial Intelligence (IJCAI)}, 1973, pp. 235--245.
+\bibitem{aocookbook} Permaweb contributors, ``The AO cookbook,'' Developer documentation, 2025. [Online]. Available: \url{https://cookbook_ao.arweave.net}
+\bibitem{hyperbeam} Forward Research, ``HyperBEAM: A client implementation of the AO-Core protocol,'' Documentation, 2025. [Online]. Available: \url{https://hyperbeam.arweave.net}
+\bibitem{hyperbeamnodryrun} Permaweb Journal, ``HyperBEAM eliminates the need for dryruns,'' 2025. [Online]. Available: \url{https://permaweb-journal.arweave.net/article/hyperbeam-eliminates-dryruns.html}
+\bibitem{activitypub} C. Lemmer-Webber, J. Tallon et al., ``ActivityPub,'' W3C Recommendation, Jan. 2018. [Online]. Available: \url{https://www.w3.org/TR/activitypub/}
+\bibitem{farcaster} V. Radhakrishnan and D. Romero, ``Farcaster: A protocol for decentralized social networks,'' Protocol documentation, 2024. [Online]. Available: \url{https://docs.farcaster.xyz}
+\bibitem{atproto} M. Kleppmann, P. Frazee, J. Gold et al., ``Bluesky and the AT Protocol: Usable decentralized social media,'' in \emph{Proc. ACM Conext Workshop on Decentralized Internet, Networks, Protocols, and Systems (DIN)}, 2024, pp. 1--7.
+\end{thebibliography}
+
+\EOD
+
+\end{document}
