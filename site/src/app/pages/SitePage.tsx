@@ -110,13 +110,13 @@ class SitePage extends React.Component<{}, SitePageState> {
 
   async getStatus() {
     let users = await getDataFromAO(AO_TWITTER, 'GetUsersCount');
-    this.setState({ users: users[0].total_count });
+    if (users && users[0]) this.setState({ users: users[0].total_count });
 
     let posts = await getDataFromAO(AO_TWITTER, 'GetPostsCount');
-    this.setState({ posts: posts[0].total_count });
+    if (posts && posts[0]) this.setState({ posts: posts[0].total_count });
 
     let replies = await getDataFromAO(AO_TWITTER, 'GetRepliesCount');
-    this.setState({ replies: replies[0].total_count });
+    if (replies && replies[0]) this.setState({ replies: replies[0].total_count });
   }
 
   async getNotis() {

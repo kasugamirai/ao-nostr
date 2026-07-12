@@ -2,17 +2,18 @@ import React, { useEffect, useState } from 'react';
 import './RelayManagementPage.css';
 import RelayItemCard from '../elements/RelayItemCard';
 import { Server } from '../../server/server';
+import { DEFAULT_NOSTR_RELAYS } from '../util/consts';
 
 const RelayManagementPage = () => {
 
     const [relays, setRelays] = useState<string[]>([]);
     const [newRelay, setNewRelay] = useState<string>('');
-    const predefinedRelays = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.current.fyi', 'wss://nostr.wine', 'wss://relayable.org'];
+    const predefinedRelays = DEFAULT_NOSTR_RELAYS;
 
     useEffect(() => {
         const fetchRelays = () => {
           const savedRelays = Server.service.getNostrRelayList();
-          setRelays(savedRelays || predefinedRelays);
+          setRelays(savedRelays || DEFAULT_NOSTR_RELAYS);
           console.log('Fetched relays:', savedRelays);
         };
     

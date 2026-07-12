@@ -12,7 +12,6 @@ import { AO_TWITTER, PAGE_SIZE, TIP_CONN, TIP_IMG } from '../util/consts';
 import { Server } from '../../server/server';
 import { BsSend } from 'react-icons/bs';
 import Loading from '../elements/Loading';
-import { dryrun } from '@permaweb/aoconnect/browser';
 
 declare var window: any;
 

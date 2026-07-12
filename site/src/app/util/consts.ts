@@ -1,5 +1,5 @@
 export const regexPatterns = {
-  urlRegex: /(\b(https?:\/\/|www\.)[-A-Z0-9+&@#\/%?=~_|!:,.;]*[-A-Z0-9+&@#\/%=~_|])/ig,
+  urlRegex: /(\b(https?:\/\/|www\.)[-A-Z0-9+&@#/%?=~_|!:,.;]*[-A-Z0-9+&@#/%=~_|])/ig,
   imageRegex: /\.(jpeg|jpg|gif|png|svg)$/i,
   hrefRegex: /<a\s+[^>]*?href\s*=\s*(['"])(.*?)\1/g,
   youtubeRegex: /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/
@@ -9,7 +9,17 @@ export const regexPatterns = {
 // export const AO_TWITTER = "Ekm_mCHSs9mawVqwqTi35qBaT-8DaORzYJ-c9Z3qMhY";
 // export const AO_STORY = "Ur_5hhtX6zQEpFg9jPzFULMTLRvkBfp4bn7Od4Qj4Jk";
 
-export const AO_TWITTER = "8s1ZpAx_NueKS4N2ZOMYWCkl5qVcGkgnBFSnqSVX9Fo";
+// -- AO mainnet (HyperBEAM) --
+// Node the app talks to. cache.forward.computer is reachable from CN networks;
+// push.forward.computer is the canonical default if it works for you.
+export const HB_NODE = "https://cache.forward.computer";
+export const HB_SCHEDULER = "n_XZJhUnmldNFo4dhajoPZWhBXuJk-OcQr5JQ49c4Zo";
+export const HB_SQLITE_MODULE = "ei1VSwheQnNIG87iqlwxiQk-sWY5ikj4DFBxcpFZ-S4";
+
+// Processes redeployed on mainnet via `node scripts/deploy-hb.mjs`
+// (legacynet ids: AO_TWITTER 8s1ZpAx_NueKS4N2ZOMYWCkl5qVcGkgnBFSnqSVX9Fo,
+//  NOSTR_TEST NUCxLGw2-SnQ4qRDFa9dhj4ba3VuISz0gqmQ4CP0BEo)
+export const AO_TWITTER = "JnoF-viDGybrODST8f_KoA4_j49PYFgHvstCka0Sni4";
 export const AO_STORY = "AAwa2zqVLSMvxOPMjhUVtPHS_SN1ObbsaY27X9OPCbw";
 export const STORY_INCOME = "LsNy8F1GSkGvE0IJ6g1RFpHHjKE6tmtXUT91WIv3PMQ";
 export const CRED = "Sa0iBLPNyJQrwpTTG-tWLQU-1QeUAJA73DdxGGiKoJc";
@@ -18,7 +28,7 @@ export const WAR = "xU9zFkq3X2ZQ6olwNVvr1vUWIjc3kXTWr7xKQD6dh10";
 export const ORBT = "BUhZLMwQ6yZHguLtJYA5lLUa9LQzLXMXRfaq9FVcPJc";
 export const AOT_TEST = "UabERwDSwechOsHg9M1N6qTk2O7EXPf63qABDTAj_Vs";
 export const CHATROOM = "F__i_YGIUOGw43zyqLY9dEKNNEhB_uTqzL9tOTWJ-KA";
-export const NOSTR_TEST = "NUCxLGw2-SnQ4qRDFa9dhj4ba3VuISz0gqmQ4CP0BEo"
+export const NOSTR_TEST = "Sm0ICqezTjRwqrYKwOQz-nba6JvxaM9xbCIwBMBJArU"
 export const TIP_IMG = "Sending the message is encountering a problem. Is there a picture in the post? Size just up to 200 kb for now.";
 export const ICON_SIZE = 28;
 export const PAGE_SIZE = "10";
@@ -78,6 +88,15 @@ export const LUA =
     return rows
   end
 
+  -- publish notis to the patch@1.0 cache so clients read them over HTTP
+  local function syncNotis()
+    local rows = {}
+    for row in DB:nrows("SELECT * FROM notis ORDER BY time DESC LIMIT 200;") do
+      table.insert(rows, row)
+    end
+    Send({ device = 'patch@1.0', cache = { notis = json.encode(rows) } })
+  end
+
   Handlers.add(
     "TransferToken",
     Handlers.utils.hasMatchingTag("Action", "TransferToken"),
@@ -128,6 +147,7 @@ export const LUA =
 
       stmt:step()
       stmt:reset()
+      syncNotis()
     end
   )
 
@@ -157,3 +177,11 @@ export const LUA =
 `;
 
 export const NOSTR_PRIVATE_KEY = 'NOSTR_PRIVATE_KEY'
+
+export const DEFAULT_NOSTR_RELAYS = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.current.fyi',
+  'wss://nostr.wine',
+  'wss://relayable.org',
+];

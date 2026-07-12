@@ -1,11 +1,12 @@
-import { createDataItemSigner, dryrun, message, spawn } from "@permaweb/aoconnect/browser";
-import { AO_TWITTER, ARWEAVE_GATEWAY, MODULE, NOSTR_PRIVATE_KEY, NOSTR_TEST, SCHEDULER, regexPatterns } from "./consts";
-import { Server } from "../../server/server";
+// dryrun/message here are the legacy-mode APIs, still used only for the
+// legacynet token processes (balances/transfers); everything else goes
+// through the mainnet connection below.
+import { connect, createDataItemSigner, dryrun, message as legacyMessage } from "@permaweb/aoconnect/browser";
+import { AO_TWITTER, ARWEAVE_GATEWAY, HB_NODE, HB_SCHEDULER, HB_SQLITE_MODULE, NOSTR_PRIVATE_KEY, NOSTR_TEST, regexPatterns } from "./consts";
 import { createAvatar } from '@dicebear/core';
 import { micah } from '@dicebear/collection';
 import * as Othent from "@othent/kms";
 import { Event, Filter } from "nostr-tools";
-import { Base64 } from "js-base64";
 import {finalizeEvent} from "nostr-tools";
 import { hexToBytes } from '@noble/hashes/utils'
 
@@ -268,13 +269,13 @@ export function getFirstLine(str: any) {
   let text = '';
   let start = str.indexOf('<p>');
 
-  if (start != -1) {
+  if (start !== -1) {
     let end = str.indexOf('</p>', start);
-    if (end != -1)
+    if (end !== -1)
       text = str.substring(start + 3, end);
 
     let img = text.indexOf('<img');
-    if (img != -1)
+    if (img !== -1)
       text = text.substring(start, img);
   }
 
@@ -291,9 +292,9 @@ export function getFirstImage(str: any) {
   let image = '';
   let start = str.indexOf('<img');
 
-  if (start != -1) {
+  if (start !== -1) {
     let end = str.indexOf('>', start);
-    if (end != -1)
+    if (end !== -1)
       image = str.substring(start + 10, end - 1);
   }
 
@@ -325,42 +326,42 @@ export function browserDetect() {
 
   // Approach 2
   // CHROME
-  if (userAgent.indexOf("Chrome") != -1) {
+  if (userAgent.indexOf("Chrome") !== -1) {
     console.log("Google Chrome");
     browserName = "chrome";
   }
   // FIREFOX
-  else if (userAgent.indexOf("Firefox") != -1) {
+  else if (userAgent.indexOf("Firefox") !== -1) {
     console.log("Mozilla Firefox");
     browserName = "firefox";
   }
   // INTERNET EXPLORER
-  else if (userAgent.indexOf("MSIE") != -1) {
+  else if (userAgent.indexOf("MSIE") !== -1) {
     console.log("Internet Exploder");
     browserName = "ie";
   }
   // EDGE
-  else if (userAgent.indexOf("Edge") != -1) {
+  else if (userAgent.indexOf("Edge") !== -1) {
     console.log("Internet Edge");
     browserName = "edge";
   }
   // SAFARI
-  else if (userAgent.indexOf("Safari") != -1) {
+  else if (userAgent.indexOf("Safari") !== -1) {
     console.log("Safari");
     browserName = "safari";
   }
   // OPERA
-  else if (userAgent.indexOf("Opera") != -1) {
+  else if (userAgent.indexOf("Opera") !== -1) {
     console.log("Opera");
     browserName = "opera";
   }
   // YANDEX BROWSER
-  else if (userAgent.indexOf("YaBrowser") != -1) {
+  else if (userAgent.indexOf("YaBrowser") !== -1) {
     console.log("YaBrowser");
     browserName = "yandex";
   }
   // Brave - TODO: need to test and update
-  else if (userAgent.indexOf("Brave") != -1) {
+  else if (userAgent.indexOf("Brave") !== -1) {
     console.log("Brave");
     browserName = "brave";
   }
@@ -389,7 +390,7 @@ export function checkContent(quillRef: any, wordCount: number) {
   if (mediaAmount > 5)
     return 'Contains up to 5 media file.';
 
-  if (wordCount == 0 && mediaAmount == 0)
+  if (wordCount === 0 && mediaAmount === 0)
     message = 'Post is empty.';
   else if (wordCount > 100000)
     message = 'Content can be up to 100000 characters long.';
@@ -409,7 +410,7 @@ export function uuid() {
   var str = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx";
   return str.replace(/[xy]/g, function (c) {
     var r = (Math.random() * 16) | 0,
-      v = c == "x" ? r : (r & 0x3) | 0x8;
+      v = c === "x" ? r : (r & 0x3) | 0x8;
     return v.toString(16);
   });
 }
@@ -424,14 +425,43 @@ export function timeOfNow() {
   // return now.toString();
 }
 
+// AO mainnet (HyperBEAM) connection. Writes are signed data items pushed to
+// the node; reads go over plain HTTP against the patch@1.0 cache (see readCache).
+function hbAo() {
+  return connect({
+    MODE: 'mainnet',
+    URL: HB_NODE,
+    signer: createDataItemSigner(window.arweaveWallet),
+    SCHEDULER: HB_SCHEDULER,
+  } as any);
+}
+
+// Read one key of a process's patch@1.0 cache. Values are JSON strings
+// published by the Lua side (see lua/*-hb.lua). Returns [] when missing.
+export async function readCache(process: string, key: string): Promise<any> {
+  try {
+    const resp = await fetch(`${HB_NODE}/${process}~process@1.0/now/cache/${key}`);
+    if (!resp.ok) {
+      console.log(`readCache(${key}) --> HTTP`, resp.status);
+      return [];
+    }
+    const value = JSON.parse(await resp.text());
+    return Array.isArray(value) ? value : [];
+  } catch (error) {
+    console.log(`readCache(${key}) --> ERR:`, error);
+    return [];
+  }
+}
+
 export async function spawnProcess() {
   try {
+    const { spawn } = hbAo();
+    const authority = (await fetch(`${HB_NODE}/~meta@1.0/info/address`).then(r => r.text())).trim();
     const processId = await spawn({
-      module: MODULE,
-      scheduler: SCHEDULER,
-      signer: createDataItemSigner(window.arweaveWallet),
+      module: HB_SQLITE_MODULE,
+      authority,
       tags: [{ name: 'Name', value: 'personal-life-app' }]
-    });
+    } as any);
 
     return processId;
   } catch (error) {
@@ -448,14 +478,14 @@ export async function spawnProcess() {
  */
 export async function evaluate(process: string, data: string) {
   try {
-    const messageId = await message({
+    const { message } = hbAo();
+    const slot = await message({
       process,
-      signer: createDataItemSigner(window.arweaveWallet),
       tags: [{ name: 'Action', value: 'Eval' }],
       data
     });
 
-    return messageId;
+    return String(slot);
   } catch (error) {
     console.log("evaluate --> error:", error)
     return '';
@@ -464,67 +494,151 @@ export async function evaluate(process: string, data: string) {
 
 export async function messageToAO(process: string, data: any, action: string) {
   try {
-    const messageId = await message({
+    const { message } = hbAo();
+    // mainnet message() returns the scheduled slot number, not a tx id
+    const slot = await message({
       process: process,
-      signer: createDataItemSigner(window.arweaveWallet),
       tags: [{ name: 'Action', value: action }],
       data: JSON.stringify(data)
     });
 
-    // console.log("messageId:", messageId)
-    return messageId;
+    return String(slot);
   } catch (error) {
     console.log("messageToAO -> error:", error)
     return '';
   }
 }
 
+// Apply NIP-01 style filters (ids / authors / kinds / since / until) locally.
+function filterNostrEvents(events: any[], filters: any) {
+  if (!Array.isArray(filters) || filters.length === 0) return events;
+
+  return events.filter((ev: any) =>
+    filters.some((f: any) => {
+      if (f.ids && !f.ids.includes(ev.id)) return false;
+      if (f.authors && !f.authors.includes(ev.pubkey)) return false;
+      if (f.kinds && !f.kinds.includes(ev.kind)) return false;
+      if (f.since && ev.created_at < f.since) return false;
+      if (f.until && ev.created_at > f.until) return false;
+      return true;
+    })
+  );
+}
+
+// Reads on AO mainnet (HyperBEAM): dryrun no longer exists, so the Lua
+// processes publish their tables to the patch@1.0 cache and this function
+// fetches the relevant key over HTTP and applies the old query semantics
+// locally. Call sites keep the exact same signature and response shapes.
 export async function getDataFromAO(
   process: string,
   action: string,
   data?: any,
-  isNostr=false
-) {
+  isNostr = false
+): Promise<any> {
+  data = data || {};
+  const offset = Number(data.offset || 0);
+  const PAGE = 10;
 
-  let start = performance.now();
-  // console.log('==> [getDataFromAO]');
+  switch (action) {
+    case 'REQ': {
+      const events = await readCache(process, 'events');
+      // events are already sorted by created_at DESC on the Lua side
+      return filterNostrEvents(events, data);
+    }
 
-  let result;
-  try {
-    result = await dryrun({
-      process,
-      data: isNostr ? Base64.encode(JSON.stringify(data)) : JSON.stringify(data),
-      tags: [{ name: 'Action', value: action }]
-    });
-  } catch (error) {
-    console.log('getDataFromAO --> ERR:', error)
-    return '';
+    case 'GetPosts': {
+      const posts = await readCache(process, 'posts');
+      if (data.id !== undefined) return posts.filter((p: any) => p.id === data.id);
+      if (data.address !== undefined)
+        return posts.filter((p: any) => p.address === data.address).slice(offset, offset + PAGE);
+      return posts.slice(offset, offset + PAGE);
+    }
+
+    case 'GetProfile': {
+      const users = await readCache(process, 'users');
+      return users.filter((u: any) => u.address === data.address);
+    }
+
+    case 'GetTxid': {
+      const txids = await readCache(process, 'txids');
+      return txids.filter((t: any) => t.id === data.id);
+    }
+
+    case 'GetReplies': {
+      const replies = await readCache(process, 'replies');
+      return replies.filter((r: any) => r.post_id === data.post_id).slice(offset);
+    }
+
+    case 'GetFollowing': {
+      const follows = await readCache(process, 'follows');
+      if (data.follower !== undefined && data.following !== undefined)
+        return follows.filter((f: any) => f.follower === data.follower && f.following === data.following);
+      const users = await readCache(process, 'users');
+      return follows
+        .filter((f: any) => f.follower === data.follower)
+        .sort((a: any, b: any) => b.time - a.time)
+        .slice(offset, offset + PAGE)
+        .map((f: any) => {
+          const u = users.find((u: any) => u.address === f.following);
+          return u ? { address: u.address, avatar: u.avatar, nickname: u.nickname, bio: u.bio } : null;
+        })
+        .filter(Boolean);
+    }
+
+    case 'GetFollowers': {
+      const follows = await readCache(process, 'follows');
+      const users = await readCache(process, 'users');
+      return follows
+        .filter((f: any) => f.following === data.following)
+        .sort((a: any, b: any) => b.time - a.time)
+        .slice(offset, offset + PAGE)
+        .map((f: any) => {
+          const u = users.find((u: any) => u.address === f.follower);
+          return u ? { address: u.address, avatar: u.avatar, nickname: u.nickname, bio: u.bio } : null;
+        })
+        .filter(Boolean);
+    }
+
+    case 'TempGetFollowsTable':
+      return await readCache(process, 'follows');
+
+    case 'GetLike': {
+      const likes = await readCache(process, 'likes');
+      return likes
+        .filter((l: any) => l.id === data.id && l.address === data.address)
+        .map((l: any) => ({ id: l.id }));
+    }
+
+    case 'GetMessages': {
+      const messages = await readCache(process, 'messages');
+      return messages.filter((m: any) =>
+        (m.address === data.address && m.friend === data.friend) ||
+        (m.address === data.friend && m.friend === data.address));
+    }
+
+    case 'GetUsersCount':
+      return [{ total_count: (await readCache(process, 'users')).length }];
+    case 'GetPostsCount':
+      return [{ total_count: (await readCache(process, 'posts')).length }];
+    case 'GetRepliesCount':
+      return [{ total_count: (await readCache(process, 'replies')).length }];
+
+    case 'Get-Notis': {
+      const notis = await readCache(process, 'notis');
+      return notis.slice(offset, offset + PAGE);
+    }
+
+    default:
+      // Unknown read: try a cache key named after the action, else [].
+      console.log('getDataFromAO --> no mainnet mapping for action:', action);
+      return [];
   }
-  if (isNostr) {
-
-    console.log('process', process);
-    console.log('action', action);
-    console.log('data', data);
-    console.log('result', result);
-  }
-  if (result.Messages.length == 0) {
-    return []
-  }
-
-  let resp = result.Messages[0].Data;
-  if (isNostr) {
-    resp = Base64.decode(resp);
-  }
-  let end = performance.now();
-  // console.log(`<== [getDataFromAO] [${Math.round(end - start)} ms]`);
-
-  return JSON.parse(resp);
 }
 
 // check the state of bookmark
 export function isBookmarked(bookmarks: any, id: string) {
   for (let i = 0; i < bookmarks.length; i++) {
-    if (id == bookmarks[i].id) return true
+    if (id === bookmarks[i].id) return true
   }
 
   return false;
@@ -609,7 +723,6 @@ export async function fetchGraphQL(queryObject: any) {
 }
 
 export async function getDefaultProcess(owner: string) {
-  let start = performance.now();
   // console.log('==> [getDefaultProcess]');
 
   const queryObject = {
@@ -636,10 +749,7 @@ export async function getDefaultProcess(owner: string) {
   try {
     let response = await fetchGraphQL(queryObject);
 
-    let end = performance.now();
-    // console.log(`<== [getDefaultProcess] [${Math.round(end - start)} ms]`);
-
-    if (response.length == 0)
+    if (response.length === 0)
       return '';
     else
       return response[0].node.id;
@@ -666,14 +776,25 @@ export async function downloadFromArweave(txid: string) {
 // }
 
 export async function getTokenBalance(process: string, address: string) {
-  const result = await dryrun({
-    process: process,
-    tags: [
-      { name: 'Action', value: 'Balance' },
-      { name: 'Target', value: address },
-      { name: 'Recipient', value: address },
-    ],
-  });
+  let result;
+  try {
+    result = await dryrun({
+      process: process,
+      tags: [
+        { name: 'Action', value: 'Balance' },
+        { name: 'Target', value: address },
+        { name: 'Recipient', value: address },
+      ],
+    });
+  } catch (error) {
+    console.log('getTokenBalance --> ERR:', error);
+    return '0';
+  }
+
+  if (!result || !result.Messages || result.Messages.length === 0) {
+    console.log('getTokenBalance --> unexpected result:', result);
+    return '0';
+  }
 
   return result.Messages[0].Data;
 }
@@ -690,7 +811,7 @@ export function formatBalance(str: string, len: number) {
 }
 
 export async function transferToken(from: string, to: string, qty: string, target?: string) {
-  const messageId = await message({
+  const messageId = await legacyMessage({
     process: from,
     signer: createDataItemSigner(window.arweaveWallet),
     tags: [

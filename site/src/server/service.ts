@@ -1,3 +1,5 @@
+import { DEFAULT_NOSTR_RELAYS } from '../app/util/consts';
+
 export class Service {
   protected profiles:any;
   protected posts:any;
@@ -148,6 +150,6 @@ export class Service {
   }
 
   public getNostrRelayList() {
-    return this.nostrRelayList;
+    return this.nostrRelayList || DEFAULT_NOSTR_RELAYS;
   }
 }
