@@ -454,7 +454,7 @@ The web client signs NIP-01 events with the user's Nostr key (browser extension 
 
 \section{Qualitative Evaluation}
 \label{sec:evaluation}
-We evaluate Nostar against the conventional relay model along the dimensions motivated in Section~\ref{sec:motivation}. Table~\ref{tab:compare} summarizes the comparison; we discuss each row and the associated trade-offs. We deliberately refrain from micro-benchmarks: publication latency on AO is dominated by network-level scheduling and archival, which vary with network conditions and are not attributable to our relay logic.
+We evaluate Nostar against the conventional relay model along the dimensions motivated in Section~\ref{sec:motivation}. Table~\ref{tab:compare} summarizes the comparison; we discuss each row and the associated trade-offs. We refrain from micro-benchmarks of our own relay logic, since end-to-end latency on AO is dominated by network-level scheduling and archival rather than by handler execution. Instead, Figure~\ref{fig:latency} places each interaction path of the two systems on a common order-of-magnitude latency scale, derived from typical Internet round-trip times, observed AO message-scheduling behavior, and the Arweave block interval of roughly two minutes~\cite{arweave,aospec}; the ranges are estimates intended for architectural comparison, not controlled measurements.
 
 \begin{table*}[!t]
 \caption{Qualitative comparison of the conventional Nostr relay model and the Nostar AO relay.}
@@ -489,8 +489,38 @@ Nostar retains \texttt{created\_at} for NIP-01 compatibility but gains a second,
 \subsection{Verifiability and Censorship}
 Because the relay's complete input history is public, any observer can replay it and verify that query answers are exactly the database the log implies (P3). Censorship is not made impossible (an MU can refuse to forward, an SU can refuse to schedule), but it is made \emph{visible and non-retroactive}: refusal happens at a signed, observable boundary, the user can route around it through another MU or SU arrangement, and once a message is scheduled it cannot be silently unwritten. This is a strictly weaker censorship surface than a conventional relay, which can drop events at any time, before or after acceptance, without trace.
 
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\scriptsize]
+  % log scale: x = (log10(ms) - 1) * 1.4cm, range 10 ms .. 4 min
+  % axis
+  \draw[-{Stealth[length=2mm]}] (0,-0.15) -- (6.7,-0.15) node[below left, font=\tiny] {latency (log)};
+  \foreach \x/\t in {0/10 ms, 1.4/100 ms, 2.8/1 s, 4.2/10 s, 5.19/1 min}{
+    \draw (\x,-0.15) -- (\x,-0.27) node[below, font=\tiny] {\t};
+    \draw[gray!35, dashed] (\x,-0.15) -- (\x,3.7);
+  }
+  % bars: y, x1, x2, fill, label
+  % Conventional relay
+  \node[anchor=east, font=\tiny, align=right] at (-0.1,3.4) {WS relay: publish (OK ack)};
+  \draw[fill=ltgray, draw=gray] (0,3.25) rectangle (1.4,3.55);
+  \node[anchor=east, font=\tiny, align=right] at (-0.1,2.8) {WS relay: query stored events};
+  \draw[fill=ltgray, draw=gray] (0,2.65) rectangle (1.82,2.95);
+  % Nostar
+  \node[anchor=east, font=\tiny, align=right] at (-0.1,2.2) {Nostar: read, patch cache GET};
+  \draw[fill=aoblue!25, draw=aoblue] (0.98,2.05) rectangle (2.07,2.35);
+  \node[anchor=east, font=\tiny, align=right] at (-0.1,1.6) {Nostar: read, CU evaluation};
+  \draw[fill=aoblue!25, draw=aoblue] (2.8,1.45) rectangle (3.78,1.75);
+  \node[anchor=east, font=\tiny, align=right] at (-0.1,1.0) {Nostar: publish, slot assigned};
+  \draw[fill=stgreen!30, draw=stgreen] (2.8,0.85) rectangle (3.47,1.15);
+  \node[anchor=east, font=\tiny, align=right] at (-0.1,0.4) {Nostar: publish, Arweave settled};
+  \draw[fill=arorange!30, draw=arorange] (5.32,0.25) rectangle (6.16,0.55);
+\end{tikzpicture}
+\caption{Order-of-magnitude latency comparison of interaction paths (log scale). Ranges are estimates from typical Internet round-trip times, observed AO scheduling behavior, and the Arweave block interval of roughly two minutes; they are intended for architectural comparison rather than as measured benchmarks. Nostar reads through the patch cache are comparable to conventional relay queries, while publication trades interactivity for permanent settlement.}
+\label{fig:latency}
+\end{figure}
+
 \subsection{Latency and Cost}
-The costs are real. Publication requires network scheduling and base-layer settlement, taking seconds rather than the milliseconds of a WebSocket write, and each message carries an Arweave storage fee, whereas conventional relays are free at the point of use. Reads on the HyperBEAM path are competitive, requiring only a single cacheable HTTP GET, but the 1{,}000-event patch window means deep-history reads fall back to the slower message path. Live delivery is poll-based; Nostr's push-style subscriptions have no direct equivalent. We view the hybrid client as the practical answer: WebSocket relays provide the fast, cheap, lossy layer, while the AO relay provides the slow, priced, permanent layer, and applications choose per event which guarantees to pay for.
+The costs are real, and Figure~\ref{fig:latency} makes them concrete. A conventional relay acknowledges a publish within one WebSocket round trip, on the order of tens of milliseconds. In Nostar the same publish passes through two stages: the SU assigns a slot within seconds, at which point the event has a network-attested position and is visible to reads, and full Arweave settlement follows within roughly one to two block intervals. Each message additionally carries an Arweave storage fee, whereas conventional relays are free at the point of use. Reads on the HyperBEAM path are competitive, requiring only a single cacheable HTTP GET, but the 1{,}000-event patch window means deep-history reads fall back to the slower message path. Live delivery is poll-based; Nostr's push-style subscriptions have no direct equivalent. We view the hybrid client as the practical answer: WebSocket relays provide the fast, cheap, lossy layer, while the AO relay provides the slow, priced, permanent layer, and applications choose per event which guarantees to pay for.
 
 \section{Discussion, Limitations, and Future Work}
 \label{sec:discussion}
